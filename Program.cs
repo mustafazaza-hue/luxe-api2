@@ -8,56 +8,30 @@ using System.Text;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Add services to the container.
+// ----------------- Services -----------------
+
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 
-// تكوين Swagger مع دعم JWT
-builder.Services.AddSwaggerGen(c =>
+// CORS
+builder.Services.AddCors(options =>
 {
-    c.SwaggerDoc("v1", new OpenApiInfo
+    options.AddPolicy("AllowAll", policy =>
     {
-        Title = "Luxe API",
-        Version = "v1",
-        Description = "API لنظام Luxe"
-    });
-
-    // تعريف مخطط الأمان لـ JWT في Swagger
-    c.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
-    {
-        Description = "أدخل التوكن بهذا الشكل: Bearer {token}",
-        Name = "Authorization",
-        In = ParameterLocation.Header,
-        Type = SecuritySchemeType.ApiKey,
-        Scheme = "Bearer"
-    });
-
-    c.AddSecurityRequirement(new OpenApiSecurityRequirement
-    {
-        {
-            new OpenApiSecurityScheme
-            {
-                Reference = new OpenApiReference
-                {
-                    Type = ReferenceType.SecurityScheme,
-                    Id = "Bearer"
-                }
-            },
-            Array.Empty<string>()
-        }
+        policy.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader();
     });
 });
 
-// قاعدة البيانات
+// Database: SQLite دائمًا، مع Path ثابت داخل wwwroot
+var dbPath = Path.Combine(builder.Environment.ContentRootPath, "wwwroot", "luxedatabase.db");
 builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseSqlite(builder.Configuration.GetConnectionString("DefaultConnection")));
+    options.UseSqlite($"Data Source={dbPath}"));
 
-// تكوين المصادقة (Authentication)
+// JWT Authentication
 builder.Services.AddAuthentication(options =>
 {
     options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
     options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
-    options.DefaultScheme = JwtBearerDefaults.AuthenticationScheme;
 })
 .AddJwtBearer(options =>
 {
@@ -73,12 +47,10 @@ builder.Services.AddAuthentication(options =>
         ValidateIssuerSigningKey = true,
         ValidIssuer = jwtIssuer,
         ValidAudience = jwtAudience,
-        IssuerSigningKey = new SymmetricSecurityKey(
-            Encoding.UTF8.GetBytes(jwtKey)),
+        IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)),
         ClockSkew = TimeSpan.Zero
     };
 
-    // إعدادات إضافية للـ JWT
     options.Events = new JwtBearerEvents
     {
         OnAuthenticationFailed = context =>
@@ -92,92 +64,83 @@ builder.Services.AddAuthentication(options =>
     };
 });
 
-// تسجيل الـ Services
+// Services
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<IDashboardService, DashboardService>();
 builder.Services.AddScoped<IAnalyticsService, AnalyticsService>();
 builder.Services.AddScoped<IImageService, ImageService>();
 
-// CORS Configuration
-
-// CORS
-builder.Services.AddCors(options =>
+// Swagger with JWT
+builder.Services.AddSwaggerGen(c =>
 {
-    options.AddPolicy("AllowAll",
-        policy =>
+    c.SwaggerDoc("v1", new OpenApiInfo
+    {
+        Title = "Luxe API",
+        Version = "v1",
+        Description = "API لنظام Luxe"
+    });
+
+    c.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
+    {
+        Description = "أدخل التوكن بهذا الشكل: Bearer {token}",
+        Name = "Authorization",
+        In = ParameterLocation.Header,
+        Type = SecuritySchemeType.ApiKey,
+        Scheme = "Bearer"
+    });
+
+    c.AddSecurityRequirement(new OpenApiSecurityRequirement
+    {
         {
-            policy
-                .AllowAnyOrigin()
-                .AllowAnyMethod()
-                .AllowAnyHeader();
-        });
+            new OpenApiSecurityScheme
+            {
+                Reference = new OpenApiReference { Type = ReferenceType.SecurityScheme, Id = "Bearer" }
+            },
+            Array.Empty<string>()
+        }
+    });
 });
 
-// باقي الخدمات
-builder.Services.AddControllers();
-builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen();
-
+// ----------------- Build App -----------------
 var app = builder.Build();
 
-// Middleware order
+// Middleware
 app.UseCors("AllowAll");
-
 app.UseStaticFiles();
-
-if (app.Environment.IsDevelopment())
-{
-    app.UseSwagger();
-    app.UseSwaggerUI(c =>
-    {
-        c.SwaggerEndpoint("/swagger/v1/swagger.json", "Luxe API v1");
-        c.RoutePrefix = "swagger";
-    });
-}
-
 app.UseHttpsRedirection();
-
-app.UseAuthorization();
-
-app.MapControllers();
-
-app.Run();
-
-
-app.UseHttpsRedirection();
-
-// Authentication قبل Authorization
 app.UseAuthentication();
 app.UseAuthorization();
 
-// Seeding البيانات
+// Swagger (dev + prod)
+app.UseSwagger();
+app.UseSwaggerUI(c =>
+{
+    c.SwaggerEndpoint("/swagger/v1/swagger.json", "Luxe API v1");
+    c.RoutePrefix = "swagger";
+});
+
+// ----------------- Seed / Uploads -----------------
 using (var scope = app.Services.CreateScope())
 {
     var services = scope.ServiceProvider;
-    
     try
     {
         var context = services.GetRequiredService<AppDbContext>();
-        var env = services.GetRequiredService<IWebHostEnvironment>(); // أو IHostEnvironment
-        
-        // إنشاء مجلدات التحميل
+        var env = services.GetRequiredService<IWebHostEnvironment>();
+
+        // إنشاء مجلد uploads
         var uploadsPath = Path.Combine(env.WebRootPath ?? env.ContentRootPath, "uploads");
-        if (!Directory.Exists(uploadsPath))
-        {
-            Directory.CreateDirectory(uploadsPath);
-            Console.WriteLine($"تم إنشاء مجلد uploads: {uploadsPath}");
-        }
-        
-        // إنشاء قاعدة البيانات وتعبئتها
+        if (!Directory.Exists(uploadsPath)) Directory.CreateDirectory(uploadsPath);
+
+        // إنشاء قاعدة البيانات لو مش موجودة
         context.Database.EnsureCreated();
-        
-        // هنا يمكنك إضافة بيانات تجريبية إذا لزم الأمر
+
+        // بيانات تجريبية ممكن تضيف هنا لو حابب
+        // مثال:
         // if (!context.Users.Any())
         // {
-        //     // إضافة بيانات تجريبية
-        //     // مثال: context.Users.Add(new User { ... });
-        //     // context.SaveChanges();
-        //     Console.WriteLine("تم تهيئة قاعدة البيانات");
+        //     context.Users.Add(new User { Name = "Test" });
+        //     context.SaveChanges();
         // }
     }
     catch (Exception ex)
@@ -187,7 +150,7 @@ using (var scope = app.Services.CreateScope())
     }
 }
 
-// الـ Controllers أخيراً
+// Map Controllers
 app.MapControllers();
 
 app.Run();
